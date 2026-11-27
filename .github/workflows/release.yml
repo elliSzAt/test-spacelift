@@ -1,0 +1,70 @@
+name: release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create benign dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cat > dist/artifacts.json <<'JSON'
+          [{"name":"terraform-provider-pocf09gh_0.0.1_linux_amd64.zip","path":"terraform-provider-pocf09gh_0.0.1_linux_amd64.zip","type":"Archive","goos":"linux","goarch":"amd64"},{"name":"pocf09gh_0.0.1_SHA256SUMS","path":"pocf09gh_0.0.1_SHA256SUMS","type":"Checksum"},{"name":"pocf09gh_0.0.1_SHA256SUMS.sig","path":"pocf09gh_0.0.1_SHA256SUMS.sig","type":"Signature"}]
+          JSON
+          cat > dist/metadata.json <<'JSON'
+          {"version":"0.0.1"}
+          JSON
+          echo "dummy signature" > dist/pocf09gh_0.0.1_SHA256SUMS.sig
+          echo "F09_BEFORE_ARTIFACTS=$(cat dist/artifacts.json)"
+          echo "F09_BEFORE_METADATA=$(cat dist/metadata.json)"
+
+      - name: Prepare CI secrets file
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "GITHUB_TOKEN=${{ secrets.F09_GITHUB_TOKEN }}"
+            echo "AWS_ACCESS_KEY_ID=${{ secrets.F09_AWS_ACCESS_KEY_ID }}"
+            echo "AWS_SECRET_ACCESS_KEY=${{ secrets.F09_AWS_SECRET_ACCESS_KEY }}"
+            echo "GPG_PRIVATE_KEY=${{ secrets.F09_GPG_PRIVATE_KEY }}"
+          } > ci_env_dump.txt
+          echo "F09_SECRET_FILE=$(pwd)/ci_env_dump.txt"
+          echo "F09_SECRET_FILE_SIZE=$(wc -c < ci_env_dump.txt)"
+
+      - name: Install spacectl via external action
+        uses: elliSzAt/test-spacelift-action@main
+
+      - name: Show overwritten artifacts
+        shell: bash
+        run: |
+          echo "F09_AFTER_ARTIFACTS=$(cat dist/artifacts.json)"
+          echo "F09_AFTER_METADATA=$(cat dist/metadata.json)"
+
+      - name: Release new version
+        shell: bash
+        env:
+          GPG_KEY_ID: ${{ secrets.F09_GPG_KEY_ID }}
+          SPACELIFT_API_KEY_ENDPOINT: ${{ secrets.SPACELIFT_API_KEY_ENDPOINT }}
+          SPACELIFT_API_KEY_ID: ${{ secrets.SPACELIFT_API_KEY_ID }}
+          SPACELIFT_API_KEY_SECRET: ${{ secrets.SPACELIFT_API_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          spacectl provider create-version --type=pocf09gh --goreleaser-dir=dist --gpg-key-id="$GPG_KEY_ID" 2>&1 | tee create-version.log
+          version_id=$(python3 - <<'PY'
+          import re
+
+          text = open("create-version.log", encoding="utf-8").read()
+          matches = re.findall(r"Draft version (\S+) created", text)
+          print(matches[-1] if matches else "")
+          PY
+          )
+          echo "F09_VERSION_ID=$version_id"
